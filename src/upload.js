@@ -27,12 +27,12 @@ async function send(chat, filePath, name, caption, onProgress) {
                 caption,
                 supportsStreaming: kind === 'video',
                 forceDocument: kind === 'other' || (kind === 'photo' && require('fs').statSync(filePath).size > 10 * 1024 * 1024),
-                workers: 4,
+                workers: 1,
                 progressCallback: onProgress
             });
         } catch (e) {
-            if (attempt >= 3) throw e;
-            await new Promise((r) => setTimeout(r, ((e.seconds || 5 * attempt) + 1) * 1000));
+            if (!e.seconds || attempt >= 3) throw e; // only FloodWait is retried here
+            await new Promise((r) => setTimeout(r, (e.seconds + 1) * 1000));
         }
     }
 }

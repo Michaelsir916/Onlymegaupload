@@ -8,6 +8,14 @@ const cooldown = new Map();
 const COOLDOWN_MS = 6 * 60 * 60 * 1000;
 const STALL_MS = 90 * 1000;
 
+const withTimeout = (promise, ms, label) => {
+    let timer;
+    const limit = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+    });
+    return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+};
+
 const isQuotaError = (e) => /quota|bandwidth|rate ?limit|too many|etempunavail|-17\b/i.test(String(e && e.message));
 
 function login(account) {
@@ -24,8 +32,9 @@ async function pickSession() {
     for (const account of accounts) {
         if ((cooldown.get(account.email) || 0) > Date.now()) continue;
         try {
-            return { email: account.email, storage: await login(account) };
+            return { email: account.email, storage: await withTimeout(login(account), 40000, 'MEGA login') };
         } catch (e) {
+            sessions.delete(account.email);
             console.error(`Login failed for ${account.email}: ${e.message}`);
             cooldown.set(account.email, Date.now() + COOLDOWN_MS);
         }
@@ -39,7 +48,8 @@ const markExhausted = (session) => session && cooldown.set(session.email, Date.n
 async function listFiles(url, session) {
     const root = File.fromURL(url);
     if (session) root.api = session.storage.api;
-    await root.loadAttributes();
+    console.log(`Loading link (${session ? session.email : 'anonymous'})`);
+    await withTimeout(root.loadAttributes(), 60000, 'Loading the MEGA link');
     const out = [];
     const walk = (node, dir) => {
         if (node.directory) {

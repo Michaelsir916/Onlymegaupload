@@ -88,7 +88,7 @@ async function runJob(job) {
         save();
         await notify(job);
     }
-    job.status = 'done';
+    if (job.status === 'running') job.status = 'done';
 }
 
 async function pump() {
