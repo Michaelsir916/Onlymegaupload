@@ -122,8 +122,14 @@ bot.action('back', async (ctx) => {
     await edit(ctx, draft ? preview() : 'Paste a MEGA link.', draft ? startKeyboard() : menu);
 });
 
+const usageLines = () => config.accounts.map(({ email }) => {
+    const entry = db.usage[email];
+    const bytes = entry && Date.now() - entry.since < mega.COOLDOWN_MS ? entry.bytes : 0;
+    return `${email}: ${(bytes / 1073741824).toFixed(2)} / ${db.limitGb} GB`;
+}).join('\n');
+
 const accountView = () => [
-    config.accounts.length ? 'MEGA accounts (tap to remove):' : 'No accounts. Links are read anonymously.',
+    config.accounts.length ? `Used by this bot in the last 6 h (estimate):\n${usageLines()}\nTap an account below to remove it.` : 'No accounts. Links are read anonymously.',
     Markup.inlineKeyboard([
         ...db.accounts.map((a, i) => [button(`🗑 ${a.email}`, `remove:${i}`)]),
         [button('➕ Add account', 'add'), button('⬅️ Back', 'back')]
