@@ -9,6 +9,9 @@ const { tmpDir, maxFileSize, accounts } = require('./config');
 let busy = false;
 let notify = async () => {};
 const onUpdate = (fn) => { notify = fn; };
+let sendReport = async () => {};
+const onReport = (fn) => { sendReport = fn; };
+const timers = new Map();
 
 const mb = (n) => `${(n / 1048576).toFixed(1)} MB`;
 
@@ -40,19 +43,46 @@ async function runFile(job, item, files, session) {
     };
     let began = Date.now();
     try {
-        await mega.download(source.node, dest, (done) => live('Downloading', done));
+        const hash = `${job.chat}:${await mega.download(source.node, dest, (done) => live('Downloading', done))}`;
+        mega.addUsage(session, item.size);
+        if (db.hashes[hash]) return false; // same content under another name
         began = Date.now();
-        await uploader.send(job.chat, dest, item.name, `${item.dir}${item.name}`.slice(0, 1024),
+        await uploader.send(job.chat, dest, item.name, job.caption === false ? '' : `${item.dir}${item.name}`.slice(0, 1024),
             (ratio) => live('Uploading', Number(ratio) * item.size));
+        db.hashes[hash] = Date.now();
+        return true;
     } finally {
         fs.rmSync(dest, { force: true });
     }
 }
 
+function pauseForQuota(job) {
+    job.status = 'paused';
+    job.resumeAt = Date.now() + mega.COOLDOWN_MS;
+    job.note = `MEGA limit reached. Resumes automatically at ${new Date(job.resumeAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST.`;
+    schedule(job);
+}
+
+// One timer per paused job; no polling.
+function schedule(job) {
+    clearTimeout(timers.get(job.id));
+    timers.set(job.id, setTimeout(() => {
+        if (job.status !== 'paused' || !job.resumeAt) return;
+        job.status = 'queued';
+        job.resumeAt = 0;
+        save();
+        pump();
+    }, Math.max(0, job.resumeAt - Date.now())));
+}
+
 async function runJob(job) {
     let session = await mega.pickSession();
+    if (!session && accounts.length) return pauseForQuota(job);
     let files = await mega.listFiles(job.url, session);
-    let switches = 0;
+    const use = async (next) => {
+        session = next;
+        files = await mega.listFiles(job.url, session);
+    };
 
     for (const item of job.files) {
         if (job.status !== 'running') return;
@@ -61,23 +91,27 @@ async function runJob(job) {
 
         if (db.uploaded[key]) Object.assign(item, { status: 'skipped', error: 'Already uploaded' });
         else if (item.size > maxFileSize) Object.assign(item, { status: 'skipped', error: 'Over 2 GB' });
+        // Switch before the limit is hit, not after.
+        else if (session && !(await mega.hasRoom(session, item.size))) {
+            const next = await mega.pickSession(item.size);
+            if (!next) return pauseForQuota(job);
+            await use(next);
+        }
 
         let tries = 0;
+        let switches = 0;
         while (item.status === 'pending') {
             try {
-                await runFile(job, item, files, session);
-                item.status = 'done';
+                const sent = await runFile(job, item, files, session);
+                item.status = sent ? 'done' : 'skipped';
+                if (!sent) item.error = 'Duplicate content';
                 db.uploaded[key] = Date.now();
             } catch (e) {
-                if (mega.isQuotaError(e) && session && switches < accounts.length) {
-                    switches++;
+                if (mega.isQuotaError(e)) {
                     mega.markExhausted(session);
-                    session = await mega.pickSession();
-                    files = await mega.listFiles(job.url, session);
-                } else if (mega.isQuotaError(e)) {
-                    job.status = 'paused';
-                    job.note = 'MEGA quota reached. Resume later.';
-                    return;
+                    const next = switches++ < accounts.length ? await mega.pickSession(item.size) : null;
+                    if (!next) return pauseForQuota(job);
+                    await use(next);
                 } else if (++tries >= 3) {
                     Object.assign(item, { status: 'failed', error: e.message });
                 } else {
@@ -89,6 +123,12 @@ async function runJob(job) {
         await notify(job);
     }
     if (job.status === 'running') job.status = 'done';
+}
+
+function report(job) {
+    const of = (s) => job.files.filter((f) => f.status === s);
+    const lines = [...of('failed'), ...of('skipped')].slice(0, 20).map((f) => `• ${f.name.slice(0, 60)}: ${String(f.error).slice(0, 80)}`);
+    return `📄 Job ${job.id} finished\nSent ${of('done').length} | Failed ${of('failed').length} | Skipped ${of('skipped').length}\n${lines.join('\n')}`.slice(0, 4000);
 }
 
 async function pump() {
@@ -107,6 +147,7 @@ async function pump() {
     job.live = '';
     save();
     await notify(job);
+    if (job.status === 'done') await sendReport(job, report(job));
     busy = false;
     setImmediate(pump);
 }
@@ -116,8 +157,9 @@ function recover() {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.mkdirSync(tmpDir, { recursive: true });
     for (const job of Object.values(db.jobs)) if (job.status === 'running') job.status = 'queued';
+    for (const job of Object.values(db.jobs)) if (job.status === 'paused' && job.resumeAt) schedule(job);
     save();
     pump();
 }
 
-module.exports = { pump, recover, summary, onUpdate };
+module.exports = { pump, recover, summary, onUpdate, onReport };

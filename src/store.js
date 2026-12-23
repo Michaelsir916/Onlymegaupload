@@ -5,7 +5,7 @@ const { dataDir } = require('./config');
 
 fs.mkdirSync(dataDir, { recursive: true });
 const file = path.join(dataDir, 'db.json');
-const db = { jobs: {}, uploaded: {}, chat: '', ...(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {}) };
+const db = { jobs: {}, uploaded: {}, chat: '', accounts: [], hashes: {}, usage: {}, limitGb: 5, filters: { video: true, photo: true, other: true, caption: true }, ...(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {}) };
 
 // Keep the newest entries only, so memory and disk use stay bounded.
 function trim(object, limit, removable) {
@@ -16,6 +16,7 @@ function trim(object, limit, removable) {
 function save() {
     trim(db.jobs, 20, (job) => ['done', 'cancelled', 'failed'].includes(job.status));
     trim(db.uploaded, 5000, () => true);
+    trim(db.hashes, 5000, () => true);
     fs.writeFileSync(`${file}.tmp`, JSON.stringify(db));
     fs.renameSync(`${file}.tmp`, file);
 }
